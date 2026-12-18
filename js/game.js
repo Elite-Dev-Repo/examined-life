@@ -2,6 +2,7 @@
 // + render/sprites.js). Data, audio, input and sponsor hooks in own modules.
 import { W, H } from './config.js';
 import { PHIL } from './data/philosophers.js';
+import { TEACH, TEASERS } from './data/teaching.js';
 import { audio, sfx } from './engine/audio.js';
 import { keys, mouse } from './engine/input.js';
 import { assets } from './engine/assets.js';
@@ -44,7 +45,7 @@ const DECOYS = {
 
 export function createGame(R) {
   const particles = new ParticlePool(220);
-  let screen = 'title', paused = false; const buttons = [];
+  let screen = 'title', paused = false, helpOpen = false, helpUsed = false; const buttons = [];
   let selChar = 0, selLevel = 0, score = 0, totalScore = 0, timeLeft = 0, elapsed = 0, msg = '', msgT = 0;
   let difficulty = 'examined';
   try { difficulty = localStorage.getItem('examined-life-diff') || 'examined'; } catch (e) {}
@@ -88,18 +89,25 @@ export function createGame(R) {
 
   function handleKey(e) {
     if (e.code === 'KeyM') { flash(audio.toggle() ? 'Sound on' : 'Sound off'); if (!audio.on) assets.stopVoice(); }
+    if (screen === 'play' && (e.code === 'KeyH' || e.code === 'Slash')) { toggleHelp(); return; }
+    if (helpOpen && (e.code === 'Escape' || e.code === 'Enter')) { helpOpen = false; return; }
     if (e.code === 'KeyP' || e.code === 'Escape') { if (screen === 'play') paused = !paused; }
+    if (screen === 'intro' && (e.code === 'Enter' || e.code === 'Space')) { screen = 'play'; sfx.click(); return; }
     if (['Space', 'ArrowUp', 'KeyW'].includes(e.code)) { if (P) P.jumpBuf = .12; hub.jumpBuf = .12; }
     if (screen === 'hub' && (e.code === 'KeyE' || e.code === 'Enter')) enterZone();
-    if (screen === 'play' && !paused && L) {
+    if (screen === 'play' && !paused && !helpOpen && L) {
       if (L.type === 'quiz' && ['Digit1','Digit2','Digit3','Digit4'].includes(e.code)) answerQuiz(+e.code.slice(-1) - 1);
       if (L.type === 'balance' && e.code === 'Space') balanceHit();
     }
     if (screen === 'title' && (e.code === 'Enter' || e.code === 'Space')) { screen = 'select'; sfx.click(); }
   }
+  function toggleHelp() {
+    if (!helpOpen && !helpUsed) { helpUsed = true; if (difficulty !== 'story') score = Math.max(0, score - 50 * D().mult); }
+    helpOpen = !helpOpen; sfx.click();
+  }
   function handleClick() {
     for (const b of buttons) if (mouse.x >= b.x && mouse.x <= b.x + b.w && mouse.y >= b.y && mouse.y <= b.y + b.h) { sfx.click(); b.fn(); return; }
-    if (screen === 'play' && !paused && L && L.type === 'order') clickOrder(mouse.x, mouse.y);
+    if (screen === 'play' && !paused && !helpOpen && L && L.type === 'order') clickOrder(mouse.x, mouse.y);
   }
   function btn(x, y, w, h, label, fn, opts = {}) {
     buttons.push({ x, y, w, h, fn });
@@ -128,7 +136,7 @@ export function createGame(R) {
   function seeded(seed) { let s = seed * 9973 + 12345; return () => { s = (s * 1103515245 + 12345) & 0x7fffffff; return s / 0x7fffffff; }; }
   function startLevel(c, l) {
     selChar = c; selLevel = l; const ph = PHIL[c], def = ph.levels[l], d = D();
-    screen = 'intro'; paused = false;
+    screen = 'intro'; paused = false; helpOpen = false; helpUsed = false;
     if (l === 0) speak(slug(ph) + '-intro'); else if (l === 4) speak(slug(ph) + '-boss');
     L = { type: def.type, def, ph, orbs: [], plats: [], foes: [], followers: [], spikes: [], shots: [],
           got: 0, need: 0, qi: 0, orderIdx: 0, items: [], hits: 0, needle: 0, ndir: 1, zone: .5,
@@ -222,7 +230,7 @@ export function createGame(R) {
   function answerQuiz(i) {
     const q = L.questions[L.qi]; if (L.fbT > 0) return;
     if (i === q[2]) { addScore(150); L.feedback = 'Correct. ' + q[3]; sfx.good(); L.got++; particles.burst(480, 300, L.ph.color, 18); }
-    else { P.hearts--; L.feedback = 'Not quite. ' + q[3]; sfx.bad(); if (P.hearts <= 0) { loseLevel('Refuted too often. The elenchus wins.'); return; } }
+    else { P.hearts--; L.feedback = 'Not quite — the answer is "' + q[1][q[2]] + '". ' + q[3]; sfx.bad(); if (P.hearts <= 0) { loseLevel('Refuted too often. The elenchus wins.'); return; } }
     L.fbT = 1.7; L.qi++; L.quizT = D().quizT * (L.boss && L.qi >= L.need / 2 ? .75 : 1);
   }
   function clickOrder(x, y) {
@@ -230,7 +238,11 @@ export function createGame(R) {
       if (it.done) continue;
       if (x >= it.x - it.w / 2 && x <= it.x + it.w / 2 && y >= it.y - it.h / 2 && y <= it.y + it.h / 2) {
         if (!it.decoy && it.i === L.orderIdx) { it.done = true; L.orderIdx++; L.got++; addScore(120); sfx.orb(); particles.burst(it.x, it.y, L.ph.color, 12); if (L.got >= L.need) winLevel(); }
-        else { it.shake = .4; P.hearts--; sfx.bad(); flash(it.decoy ? 'A decoy! That belongs to no proof.' : 'Out of order!'); if (P.hearts <= 0) loseLevel('The proof fell apart.'); }
+        else { it.shake = .4; P.hearts--; sfx.bad();
+          L.feedback = it.decoy ? '"' + it.t + '" is a decoy — it is not part of this at all. Next is "' + L.def.items[L.orderIdx] + '". Press H to re-read the teaching.'
+                                 : 'Out of order. Next comes "' + L.def.items[L.orderIdx] + '" — press H to re-read why.';
+          L.fbT = 3.2; flash(it.decoy ? 'A decoy!' : 'Out of order!');
+          if (P.hearts <= 0) loseLevel('The proof fell apart.'); }
         return;
       }
     }
@@ -301,13 +313,13 @@ export function createGame(R) {
     elapsed += dt; particles.update(dt); audio.tick(dt); if (msgT > 0) msgT -= dt;
     if (fade > 0) fade = Math.max(0, fade - dt * 2.6);
     if (screen === 'hub') { updateHub(dt); return; }
-    if (screen !== 'play' || paused || !L) return;
+    if (screen !== 'play' || paused || helpOpen || !L) return;
     timeLeft -= dt; if (timeLeft <= 0) { timeLeft = 0; loseLevel('Time ran out. Even eternity has a deadline.'); return; }
     if (L.comboT > 0) { L.comboT -= dt; if (L.comboT <= 0) L.combo = 0; }
     if (L.fbT > 0) { L.fbT -= dt; if (L.fbT <= 0 && L.type === 'quiz' && L.qi >= L.questions.length) winLevel(); }
     if (L.type === 'quiz' && L.fbT <= 0 && L.qi < L.questions.length) {
       L.quizT -= dt;
-      if (L.quizT <= 0) { P.hearts--; sfx.bad(); L.feedback = 'Silence! The question stands unanswered. ' + L.questions[L.qi][3];
+      if (L.quizT <= 0) { P.hearts--; sfx.bad(); L.feedback = 'Silence! The answer was "' + L.questions[L.qi][1][L.questions[L.qi][2]] + '". ' + L.questions[L.qi][3];
         if (P.hearts <= 0) { loseLevel('Struck dumb before the jury.'); return; }
         L.fbT = 1.7; L.qi++; L.quizT = D().quizT; }
     }
@@ -582,8 +594,9 @@ export function createGame(R) {
           .stroke({ color: it.done ? 0xa3e635 : 0x8a6d2f, width: 1 });
         R.text((it.done ? '✓ ' : '') + it.t, it.x + sx, it.y, 17, it.done ? '#ecfccb' : '#2a2118', 'center', '700');
       }
-      panel(W / 2 - 330, 502, 660, 32, .6);
-      R.text(objText(), W / 2, 518, 14, PARCH, 'center', '600');
+      if (L.fbT > 0 && L.feedback) { panel(90, 452, 780, 44, .85); R.wrap(L.feedback, W / 2, 474, 760, 20, 14.5, '#fca5a5'); }
+      else { panel(W / 2 - 330, 502, 660, 32, .6);
+        R.text(objText() + '  ·  H = codex', W / 2, 518, 14, PARCH, 'center', '600'); }
     }
     if (L.type === 'balance') {
       if (L.boss) { R.sprite('world', 'boss-' + L.boss.key, 822, 470, 1.9, {}); labelPill(L.boss.name, 822, 262, 13); R.text(L.boss.name, 822, 262, 13, GOLD, 'center', '700'); }
@@ -614,6 +627,8 @@ export function createGame(R) {
       btn(W / 2 - 110, 478, 220, 44, 'STRIKE  (SPACE)', balanceHit, { color: L.ph.color });
     }
     hud(); minimapAndArrow();
+    btn(906, 62, 40, 36, '?', toggleHelp, { small: true, color: L.ph.color });
+    if (helpOpen) drawCodex();
     if (paused) {
       R.uiG.rect(0, 0, W, H).fill({ color: 0x050804, alpha: .8 });
       R.text('PAUSED', W / 2, 176, 46, PARCH, 'center', '700');
@@ -703,26 +718,53 @@ export function createGame(R) {
     btn(300, 480, 200, 44, '← Back to world', () => gotoHub(selChar), { small: true });
     btn(512, 480, 200, 44, 'Switch walker', () => screen = 'select', { small: true });
   }
+  // Teach-then-test: story/theory first, in plain language, before play.
+  function teachPanel(x, y, w, top) {
+    const t = TEACH[selChar][selLevel];
+    let yy = y;
+    for (const line of t.teach) { yy = R.wrapLeft(line, x, yy, w, 20, 14.5, PARCH, '400', top); yy += 6; }
+    yy += 2;
+    (top ? R.textTop : R.text)('WHAT YOU NEED TO KNOW', x, yy, 12.5, GOLD, 'left', '700'); yy += 22;
+    yy = R.wrapLeft(t.know, x, yy, w, 20, 14.5, LIME, '600', top);
+    return yy;
+  }
   function drawIntro() {
     R.setBackdrop(backdropFor(L.ph));
     R.environment(selChar, selChar * 10 + selLevel, elapsed, 480, 470);
     drawParticles();
-    if (L.boss) R.sprite('world', 'boss-' + L.boss.key, 800, 430, 2.1, {});
-    charSprite(selChar, 170, 430, 2.2, 0, false);
-    panel(190, 52, 580, 330, .74);
-    R.text(L.ph.name + '  ·  LEVEL ' + (selLevel + 1) + ' OF 5' + (L.boss ? '  ·  BOSS: ' + L.boss.name : ''), W / 2, 84, 14, GOLD, 'center', '700');
-    R.wrap(L.def.t, W / 2, 126, 560, 36, 34, PARCH);
-    R.wrap(L.def.story, W / 2, 196, 540, 26, 17, PARCH);
-    R.text('Objective: ' + objText(), W / 2, 292, 15.5, LIME, 'center', '700');
-    const ctrl = { platform: 'A/D or ←/→ move · SPACE jump' + (L.ph.name === 'SIMONE DE BEAUVOIR' ? ' · SHIFT freedom-dash' : '') + ' · spikes and blobs hurt',
+    if (L.boss) R.sprite('world', 'boss-' + L.boss.key, 872, 452, 1.7, {});
+    charSprite(selChar, 92, 452, 2.0, 0, false);
+    panel(150, 26, 700, 438, .88);
+    R.text(L.ph.name + '  ·  LEVEL ' + (selLevel + 1) + ' OF 5' + (L.boss ? '  ·  BOSS: ' + L.boss.name : ''), 500, 52, 13.5, GOLD, 'center', '700');
+    R.wrap(L.def.t, 500, 84, 660, 32, 30, PARCH);
+    R.wrap(L.def.story, 500, 116, 640, 20, 14.5, DIM);
+    const endY = teachPanel(182, 144, 636);
+    const ctrl = { platform: 'A/D or \u2190/\u2192 move · SPACE jump' + (L.ph.name === 'SIMONE DE BEAUVOIR' ? ' · SHIFT freedom-dash' : ''),
       guide: 'A/D move · SPACE jump · walk to them, lead them to the gate',
-      quiz: 'Click or press 1–4 · each question is timed',
-      order: 'Click steps in order · decoys cost a heart',
+      quiz: 'Click or press 1\u20134 · each question is timed · H re-reads this',
+      order: 'Click in order · decoys cost a heart · H re-reads this',
       dodge: 'WASD / arrows · red blobs hunt you',
       balance: 'SPACE when the needle crosses the green' }[L.type];
-    R.wrap(ctrl, W / 2, 326, 540, 22, 13.5, DIM);
-    R.text(D().label + ' difficulty · score x' + D().mult + ' · ' + Math.ceil(timeLeft) + ' seconds', W / 2, 356, 13, GOLD, 'center', '700');
-    btn(W / 2 - 120, 404, 240, 52, 'BEGIN', () => screen = 'play', { color: L.ph.color });
+    R.text('Objective: ' + objText(), 500, Math.max(endY + 12, 404), 14.5, PARCH, 'center', '700');
+    R.text(ctrl + '  ·  ' + D().label + ' · ' + Math.ceil(timeLeft) + 's', 500, Math.max(endY + 34, 426), 12.5, DIM, 'center', '600');
+    const replay = !!unlocked[selChar + '-' + (selLevel + 1)];
+    btn(W / 2 - 130, 472, 260, 50, replay ? 'SKIP \u2192 PLAY (Enter)' : 'BEGIN (Enter)', () => screen = 'play', { color: L.ph.color });
+  }
+  // In-level codex: same teaching, timer paused while open.
+  function drawCodex() {
+    const g = R.topG;
+    g.rect(0, 0, W, H).fill({ color: 0x050804, alpha: .86 });
+    g.roundRect(130, 40, 700, 432, 10).fill({ color: 0x0d120c, alpha: 1 });
+    g.roundRect(130, 40, 700, 432, 10).stroke({ color: 0x46523c, width: 1 });
+    R.textTop('CODEX \u2014 ' + L.def.t, 500, 70, 22, PARCH, 'center', '700');
+    R.textTop(L.ph.name + ' · timer paused' + (difficulty === 'story' ? '' : ' · first look cost 50 x' + D().mult), 500, 98, 13, GOLD, 'center', '700');
+    teachPanel(182, 128, 636, true);
+    const bx = W / 2 - 120, by = 484, bw = 240, bh = 46;
+    buttons.push({ x: bx, y: by, w: bw, h: bh, fn: () => helpOpen = false });
+    const hov = mouse.x >= bx && mouse.x <= bx + bw && mouse.y >= by && mouse.y <= by + bh;
+    g.roundRect(bx, by, bw, bh, 8).fill({ color: hov ? hex(L.ph.color) : 0x111711, alpha: 1 });
+    g.roundRect(bx, by, bw, bh, 8).stroke({ color: hex(L.ph.color), width: 1 });
+    R.textTop('Back to the level (H)', W / 2, by + bh / 2 + 1, 15, hov ? '#141a10' : PARCH, 'center', '700');
   }
   function drawComplete() {
     R.setBackdrop(backdropFor(L.ph));
@@ -857,10 +899,14 @@ export function createGame(R) {
     R.uiG.circle(mx + mw * hub.x / HUB_W, my + 11, 5).fill(0xf5eeda);
     R.uiG.circle(mx + mw * hub.x / HUB_W, my + 11, 5).stroke({ color: 0x141a10, width: 1.6 });
     const z = nearZone();
-    panel(W / 2 - 340, 500, 680, 34);
-    R.text(z >= 0 ? 'Press E — enter ' + PHIL[z].name + ' · ' + ZONES[z] + '  (or click the portal)'
-                  : 'A/D walk · SPACE jump · meet a philosopher and press E · M sound',
-      W / 2, 517, 14.5, z >= 0 ? LIME : PARCH, 'center', '600');
+    if (z >= 0) {
+      panel(W / 2 - 340, 478, 680, 56);
+      R.text('\u201C' + TEASERS[z] + '\u201D', W / 2, 496, 15, PHIL[z].color, 'center', 'italic');
+      R.text('Press E — enter ' + PHIL[z].name + ' · ' + ZONES[z] + '  (or click the portal)', W / 2, 520, 14.5, LIME, 'center', '600');
+    } else {
+      panel(W / 2 - 340, 500, 680, 34);
+      R.text('A/D walk · SPACE jump · meet a philosopher and press E · M sound', W / 2, 517, 14.5, PARCH, 'center', '600');
+    }
     if (msgT > 0) { labelPill(msg, W / 2, 76, 15); R.text(msg, W / 2, 76, 15, LIME, 'center', '700'); }
     btn(16, 64, 170, 38, 'Switch walker', () => screen = 'select', { small: true });
   }
@@ -891,6 +937,7 @@ export function createGame(R) {
     setChar(c) { selChar = c; },
     state() { return { screen, camX: Math.round(cam.x), camY: Math.round(cam.y), hubX: Math.round(hub.x), zone: nearZone(),
       ...(L ? { type: L.type, got: L.got, need: L.need, hearts: P.hearts, timeLeft: Math.round(timeLeft), foes: L.foes.length, boss: !!L.boss, worldW: L.worldW, worldH: L.worldH, px: Math.round(P.x), py: Math.round(P.y) } : {}) }; },
-    gotoHub,
+    gotoHub, toggleHelp,
+    get helpOpen() { return helpOpen; },
   };
 }
